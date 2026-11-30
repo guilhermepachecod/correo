@@ -169,10 +169,30 @@ class MailService:
             log.error(f'get_folders error {account.email}: {e}')
             return ['INBOX']
 
+    def _xlist_flags_by_name(self, account: Account) -> dict[str, tuple]:
+        """XLIST é a extensão proprietária (e depreciada) do Gmail pra
+        marcar pastas especiais — mesma fonte que o Thunderbird usa como
+        segunda opção, antes de cair pra nome. Só pastas Gmail anunciam a
+        capability; em qualquer outro servidor isso simplesmente não roda
+        (nunca bloqueia o resto da detecção)."""
+        try:
+            has_xlist = self._safe_exec(account, lambda c: c.has_capability('XLIST'))
+            if not has_xlist:
+                return {}
+            raw = self._safe_exec(account, lambda c: c.xlist_folders())
+        except Exception as e:
+            log.warning(f'xlist_folders error {account.email}: {e}')
+            return {}
+        return {name: flags for flags, _delim, name in raw}
+
     def refresh_folder_roles(self, account: Account) -> dict[str, str | None]:
-        """Detecta o role de cada pasta (SPECIAL-USE ou nome) e grava em
-        FolderState — base das ações servidor-primeiro (2.6) e das visões
-        unificadas (2.9)."""
+        """Detecta o role de cada pasta — SPECIAL-USE (RFC 6154) e XLIST do
+        Gmail primeiro (vêm do próprio servidor, confiáveis mesmo com a
+        pasta renomeada/traduzida), nome como último recurso — e grava em
+        FolderState. Essa detecção automática nunca é a palavra final:
+        FolderState.role_override, se o usuário marcar manualmente, sempre
+        tem prioridade (ver effective_role) — é o mesmo esquema do
+        Thunderbird pras pastas que escapam de qualquer detecção."""
         result: dict[str, str | None] = {}
         try:
             raw = self._safe_exec(account, lambda c: c.list_folders())
@@ -180,12 +200,15 @@ class MailService:
             log.warning(f'refresh_folder_roles error {account.email}: {e}')
             return result
 
+        xlist_flags = self._xlist_flags_by_name(account)
+
         existing = {fs.folder: fs for fs in
                     FolderState.query.filter_by(account_id=account.id).all()}
         live_names = set()
         for flags, _delim, name in raw:
             live_names.add(name)
-            role = detect_role(name, flags)
+            combined_flags = tuple(flags) + tuple(xlist_flags.get(name, ()))
+            role = detect_role(name, combined_flags)
             result[name] = role
             fs = existing.get(name)
             if fs:
@@ -252,10 +275,12 @@ class MailService:
                 f'depois da operação (servidor não confirmou a remoção)')
 
     def role_folder(self, account: Account, role: str) -> str | None:
-        """Pasta com o role dado (ex. 'trash', 'sent', 'junk'). Fallback por
-        palavra-chave no nome se refresh_folder_roles ainda não rodou pra
-        essa conta."""
-        fs = FolderState.query.filter_by(account_id=account.id, role=role).first()
+        """Pasta com o role dado (ex. 'trash', 'sent', 'junk') — override
+        manual do usuário conta como se fosse o role (ver effective_role).
+        Fallback por palavra-chave no nome se refresh_folder_roles ainda
+        não rodou pra essa conta."""
+        fs = FolderState.query.filter_by(account_id=account.id) \
+                              .filter(FolderState.effective_role_is(role)).first()
         if fs:
             return fs.folder
         keywords = {
@@ -281,11 +306,11 @@ class MailService:
         return None
 
     def sync_folders_to_track(self, account: Account) -> list[str]:
-        """Pastas que entram no ciclo de poll periódico (role conhecido) —
-        IDLE cobre a INBOX, isso aqui cobre o resto (2.5)."""
-        rows = FolderState.query.filter_by(account_id=account.id).filter(
-            FolderState.role.isnot(None), FolderState.role != 'inbox').all()
-        return [r.folder for r in rows]
+        """Pastas que entram no ciclo de poll periódico (role conhecido,
+        incluindo override manual) — IDLE cobre a INBOX, isso aqui cobre o
+        resto (2.5)."""
+        rows = FolderState.query.filter_by(account_id=account.id).all()
+        return [r.folder for r in rows if r.effective_role not in (None, 'inbox')]
 
     # ── Sync incremental por pasta (Fase 2.4) ────────────────────────────────
 
@@ -689,7 +714,7 @@ class MailService:
         # não seja a que role_folder escolheu) sempre vai direto pra exclusão
         # definitiva — nunca "move" de lixeira pra lixeira.
         fs = FolderState.query.filter_by(account_id=acc.id, folder=folder).first()
-        folder_role = (fs.role if fs else None) or detect_role(folder)
+        folder_role = (fs.effective_role if fs else None) or detect_role(folder)
         already_disposed = folder_role in ('trash', 'junk')
 
         trash = None if already_disposed else self.role_folder(acc, 'trash')

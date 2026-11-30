@@ -54,7 +54,7 @@ def _apply_view_filter(q, view: str, account_id: int = None):
         return None, f'view inválida: {view}'
 
     folder_q = db.session.query(FolderState.account_id, FolderState.folder) \
-                         .filter(FolderState.role == _VIEW_ROLE[view])
+                         .filter(FolderState.effective_role_is(_VIEW_ROLE[view]))
     if account_id:
         folder_q = folder_q.filter(FolderState.account_id == account_id)
     by_account = defaultdict(list)
@@ -334,7 +334,9 @@ def _process_bulk_groups(ms, groups: dict, action: str, log) -> tuple[int, list]
         # trash/junk, o destino nunca importa — vai direto pro ramo de
         # exclusão permanente (flag \Deleted + uid_expunge) mais abaixo.
         fldr_state = FolderState.query.filter_by(account_id=acc_id, folder=fldr).first()
-        fldr_role  = (fldr_state.role if fldr_state else None) or detect_role(fldr)
+        # effective_role: override manual do usuário (Thunderbird-style)
+        # sempre vence a detecção automática — ver FolderState.effective_role.
+        fldr_role  = (fldr_state.effective_role if fldr_state else None) or detect_role(fldr)
         already_disposed = fldr_role in ('trash', 'junk')
 
         trash  = ms.role_folder(acc, 'trash') if (action == 'delete' and not already_disposed) else None
@@ -492,7 +494,7 @@ def bulk_action():
         # primeiro sync ainda não rodou) — cai pro mesmo detector por nome
         # usado em refresh_folder_roles, pra não bloquear uma Lixeira óbvia
         # só porque ainda não sincronizou.
-        role = (fs.role if fs else None) or detect_role(folder)
+        role = (fs.effective_role if fs else None) or detect_role(folder)
         if role not in ('trash', 'junk') and not data.get('confirm_dangerous'):
             log.warning(f'bulk delete pasta inteira recusado: acc={account_id} '
                         f'({account_obj.email}) folder={folder} role={role} sem confirm_dangerous')

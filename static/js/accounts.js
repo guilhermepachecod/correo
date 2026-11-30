@@ -346,16 +346,90 @@ function renderAccountList() {
     return;
   }
   list.innerHTML = state.accounts.map(a => `
-    <div class="account-list-item">
-      <div class="account-list-info">
-        <div class="account-list-name">${esc(a.name)}</div>
-        <div class="account-list-email">${esc(a.email)}</div>
-        ${a.conf_file ? `<div class="account-list-conf">📄 ${esc(a.conf_file)}</div>` : ''}
+    <div class="account-list-item-wrap">
+      <div class="account-list-item">
+        <div class="account-list-info">
+          <div class="account-list-name">${esc(a.name)}</div>
+          <div class="account-list-email">${esc(a.email)}</div>
+          ${a.conf_file ? `<div class="account-list-conf">📄 ${esc(a.conf_file)}</div>` : ''}
+        </div>
+        <button class="btn btn-ghost" style="padding:4px 9px;font-size:11px" onclick="toggleFolderRolesPanel(${a.id})">📁 Pastas</button>
+        <button class="btn btn-ghost" style="padding:4px 9px;font-size:11px" onclick="editAccount(${a.id})">Editar</button>
+        <button class="btn btn-danger" style="padding:4px 9px;font-size:11px" onclick="deleteAccount(${a.id})">Remover</button>
+        <button class="btn btn-purge" style="padding:4px 9px;font-size:11px" onclick="purgeAccount(${a.id})">🗑 Limpar</button>
       </div>
-      <button class="btn btn-ghost" style="padding:4px 9px;font-size:11px" onclick="editAccount(${a.id})">Editar</button>
-      <button class="btn btn-danger" style="padding:4px 9px;font-size:11px" onclick="deleteAccount(${a.id})">Remover</button>
-      <button class="btn btn-purge" style="padding:4px 9px;font-size:11px" onclick="purgeAccount(${a.id})">🗑 Limpar</button>
+      <div class="folder-roles-panel" id="folder-roles-panel-${a.id}" style="display:none"></div>
     </div>`).join('');
+}
+
+// ── Marcação manual de role por pasta (igual ao Thunderbird: "Usar esta
+// pasta para...") ────────────────────────────────────────────────────────────
+// Existe porque nem SPECIAL-USE nem XLIST nem nome resolvem toda conta —
+// bug real: um label comum do Gmail (só porque tinha "trash" no nome) foi
+// tratado como lixeira de verdade pela detecção automática. Em vez de
+// tentar adivinhar cada vez mais casos por regex, o usuário resolve a
+// ambiguidade uma vez aqui, manualmente, e o override vence pra sempre
+// (ver FolderState.effective_role no backend).
+
+const ROLE_LABELS = {
+  '':       '— automático —',
+  'none':   'Nenhum (pasta normal)',
+  'inbox':  'Entrada', 'sent': 'Enviados', 'drafts': 'Rascunhos',
+  'junk':   'Spam', 'trash': 'Lixeira', 'archive': 'Arquivo',
+};
+
+async function toggleFolderRolesPanel(accountId) {
+  const panel = document.getElementById(`folder-roles-panel-${accountId}`);
+  if (!panel) return;
+  if (panel.style.display !== 'none') { panel.style.display = 'none'; return; }
+
+  panel.style.display = 'block';
+  panel.innerHTML = '<div class="folder-roles-loading">Carregando pastas...</div>';
+  let counts = {};
+  try {
+    const res = await api(`/api/folders/counts?account_id=${accountId}`);
+    counts = await res.json();
+  } catch (e) {
+    panel.innerHTML = '<div class="folder-roles-loading">Erro ao carregar pastas.</div>';
+    return;
+  }
+  const names = Object.keys(counts).sort();
+  if (!names.length) {
+    panel.innerHTML = '<div class="folder-roles-loading">Nenhuma pasta sincronizada ainda.</div>';
+    return;
+  }
+  panel.innerHTML = names.map(name => {
+    const c = counts[name];
+    const detectedLabel = c.role_detected ? ROLE_LABELS[c.role_detected] : '— nenhum —';
+    return `
+      <div class="folder-role-row">
+        <span class="folder-role-name" title="${esc(name)}">${esc(name)}</span>
+        <span class="folder-role-detected">detectado: ${esc(detectedLabel)}</span>
+        <select class="form-input folder-role-select" data-account="${accountId}" data-folder="${esc(name)}"
+                onchange="setFolderRoleOverride(this)">
+          ${Object.entries(ROLE_LABELS).map(([val, label]) =>
+            `<option value="${val}" ${(c.role_override || '') === val ? 'selected' : ''}>${esc(label)}</option>`
+          ).join('')}
+        </select>
+      </div>`;
+  }).join('');
+}
+
+async function setFolderRoleOverride(selectEl) {
+  const accountId = selectEl.dataset.account;
+  const folder     = selectEl.dataset.folder;
+  const value       = selectEl.value || null;   // '' ("automático") -> limpa o override
+  try {
+    const res = await api(`/api/accounts/${accountId}/folders/${encodeURIComponent(folder)}/role`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: value }),
+    });
+    if (!res.ok) throw new Error('rejeitado');
+    toast(`Pasta "${folder}": ${value ? ROLE_LABELS[value] : 'voltou pro automático'}`, 'success');
+    refreshFolderCounts();
+  } catch (e) {
+    toast('Erro ao marcar a pasta', 'error');
+  }
 }
 
 function editAccount(id) {

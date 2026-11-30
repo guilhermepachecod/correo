@@ -51,6 +51,49 @@ def test_refresh_folder_roles_writes_folder_state(monkeypatch):
         assert FolderState.query.filter_by(account_id=acc.id).count() == 4
 
 
+class _XlistFakeClient:
+    """Fake IMAP com LIST (sem SPECIAL-USE pra 'INBOX.Spam') e XLIST (que
+    marca a mesma pasta com \\Spam, do jeito que o Gmail de fato faz)."""
+    def __init__(self):
+        self.list_calls = []
+
+    def list_folders(self, directory='', pattern='*'):
+        return [
+            ((b'\\HasNoChildren',), '.', 'INBOX'),
+            ((b'\\HasNoChildren',), '.', 'INBOX.Spam'),   # sem SPECIAL-USE
+        ]
+
+    def has_capability(self, cap):
+        return cap == 'XLIST'
+
+    def xlist_folders(self, directory='', pattern='*'):
+        return [
+            ((b'\\HasNoChildren', b'\\Inbox'), '.', 'INBOX'),
+            ((b'\\HasNoChildren', b'\\Spam'), '.', 'INBOX.Spam'),
+        ]
+
+
+def test_refresh_folder_roles_uses_gmail_xlist_as_fallback(monkeypatch):
+    """Bug real: o Gmail nem sempre marca SPECIAL-USE no LIST comum pra
+    todas as pastas, mas sempre responde XLIST (extensão proprietária
+    depreciada, mas ainda funcional) com as flags certas. Sem usar XLIST
+    como segunda fonte (igual ao Thunderbird), uma pasta como o Spam do
+    Gmail podia ficar sem role nenhum detectado automaticamente."""
+    with app.app_context():
+        db.session.query(Email).delete()
+        db.session.query(FolderState).delete()
+        db.session.query(Account).delete()
+        db.session.commit()
+        acc = _make_account('xlist-test@example.com')
+
+        client = _XlistFakeClient()
+        ms = MailService(socketio=None)
+        monkeypatch.setattr(ms, '_safe_exec', lambda account, fn: fn(client))
+
+        result = ms.refresh_folder_roles(acc)
+        assert result == {'INBOX': 'inbox', 'INBOX.Spam': 'junk'}
+
+
 def test_refresh_folder_roles_cleans_up_folder_removed_on_server(monkeypatch):
     """Bug real reportado: um label do Gmail foi apagado do lado do
     servidor, mas o FolderState/Email locais daquela pasta nunca eram

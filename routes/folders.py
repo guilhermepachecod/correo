@@ -46,7 +46,8 @@ def folder_counts():
         q = q.filter(Email.account_id == account_id)
     q = q.group_by(Email.folder)
     result = {
-        row.folder: {'total': row.total, 'unread': int(row.unread or 0), 'role': None}
+        row.folder: {'total': row.total, 'unread': int(row.unread or 0),
+                     'role': None, 'role_detected': None, 'role_override': None}
         for row in q.all()
     }
 
@@ -55,8 +56,15 @@ def folder_counts():
         fs_q = fs_q.filter_by(account_id=account_id)
     for fs in fs_q.all():
         if fs.folder not in result:
-            result[fs.folder] = {'total': 0, 'unread': 0, 'role': None}
-        result[fs.folder]['role'] = fs.role
+            result[fs.folder] = {'total': 0, 'unread': 0, 'role': None,
+                                 'role_detected': None, 'role_override': None}
+        # effective_role: a marcação manual do usuário (Thunderbird-style)
+        # sempre vence a detecção automática — ver FolderState.effective_role.
+        # 'role_detected'/'role_override' separados pra UI poder mostrar que
+        # a pasta foi marcada manualmente e oferecer "voltar ao automático".
+        result[fs.folder]['role'] = fs.effective_role
+        result[fs.folder]['role_detected'] = fs.role
+        result[fs.folder]['role_override'] = fs.role_override
         # Prefere a contagem real do servidor (SEARCH ALL/UNSEEN, atualizada
         # a cada sync) sobre a local — numa pasta gigante ainda sincronizando
         # pela primeira vez, a contagem local fica bem menor que a real.
@@ -66,6 +74,34 @@ def folder_counts():
             result[fs.folder]['unread'] = fs.server_unread
 
     return jsonify(result)
+
+
+# 'none' é um valor literal (não null) — "forçar sem role" mesmo que a
+# detecção automática ache algo, sem precisar marcar a pasta como outro
+# role só pra silenciar uma detecção errada.
+_VALID_ROLE_OVERRIDES = {'inbox', 'sent', 'trash', 'junk', 'drafts', 'archive', 'none'}
+
+
+@bp.post('/api/accounts/<int:account_id>/folders/<path:folder>/role')
+def set_folder_role(account_id, folder):
+    """Marcação manual de role por pasta — igual ao "Usar esta pasta
+    para..." do Thunderbird. Sempre vence a detecção automática (SPECIAL-
+    USE/XLIST/nome): existe justamente pros casos em que nenhuma delas
+    resolve (ou resolve errado) pra essa conta/servidor específico.
+    `role: null` (ausente) limpa o override e volta pra detecção
+    automática; `role: "none"` força "nenhuma role" explicitamente."""
+    Account.query.get_or_404(account_id)
+    role = (request.json or {}).get('role')
+    if role is not None and role not in _VALID_ROLE_OVERRIDES:
+        return jsonify({'error': f'role inválido: {role}'}), 400
+
+    fs = FolderState.query.filter_by(account_id=account_id, folder=folder).first()
+    if not fs:
+        fs = FolderState(account_id=account_id, folder=folder)
+        db.session.add(fs)
+    fs.role_override = role
+    db.session.commit()
+    return jsonify({'ok': True, 'folder': folder, 'role': fs.effective_role})
 
 
 @bp.post('/api/accounts/<int:account_id>/folders/<path:folder>/sync')

@@ -46,8 +46,10 @@ def test_empty_known_folder_still_appears_with_zero_count():
         data = r.get_json()
 
         assert 'INBOX.Trash' in data
-        assert data['INBOX.Trash'] == {'total': 0, 'unread': 0, 'role': 'trash'}
-        assert data['INBOX'] == {'total': 1, 'unread': 1, 'role': 'inbox'}
+        assert data['INBOX.Trash'] == {'total': 0, 'unread': 0, 'role': 'trash',
+                                       'role_detected': 'trash', 'role_override': None}
+        assert data['INBOX'] == {'total': 1, 'unread': 1, 'role': 'inbox',
+                                  'role_detected': 'inbox', 'role_override': None}
 
 
 def test_unknown_folder_without_folder_state_is_not_invented():
@@ -78,7 +80,8 @@ def test_unread_message_in_trash_is_tagged_with_trash_role():
         r = client.get(f'/api/folders/counts?account_id={acc.id}')
         data = r.get_json()
 
-        assert data['INBOX.Trash'] == {'total': 1, 'unread': 1, 'role': 'trash'}
+        assert data['INBOX.Trash'] == {'total': 1, 'unread': 1, 'role': 'trash',
+                                       'role_detected': 'trash', 'role_override': None}
 
 
 def test_server_total_overrides_local_count_when_present():
@@ -101,6 +104,8 @@ def test_server_total_overrides_local_count_when_present():
         data = r.get_json()
 
         # só 1 e-mail em cache local, mas o servidor diz 1000/42
-        assert data['INBOX'] == {'total': 1000, 'unread': 42, 'role': 'inbox'}
+        assert data['INBOX'] == {'total': 1000, 'unread': 42, 'role': 'inbox',
+                                  'role_detected': 'inbox', 'role_override': None}
         # a Lixeira nunca sincronizou essa contagem ainda — cai pro local
-        assert data['INBOX.Trash'] == {'total': 0, 'unread': 0, 'role': 'trash'}
+        assert data['INBOX.Trash'] == {'total': 0, 'unread': 0, 'role': 'trash',
+                                       'role_detected': 'trash', 'role_override': None}

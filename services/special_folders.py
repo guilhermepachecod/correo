@@ -10,14 +10,23 @@ já devolve (lista de `(flags, delimiter, name)`), sem abrir conexão nenhuma
 """
 import re
 
-# Atributos SPECIAL-USE (RFC 6154). Vêm como bytes ou str dependendo da lib/
-# servidor — normalizamos tudo para str antes de comparar.
+# Atributos SPECIAL-USE (RFC 6154) + XLIST do Gmail (extensão proprietária,
+# depreciada mas ainda respondida pelo Gmail — é o que o Thunderbird usa
+# como segunda fonte, antes de cair pro nome). Vêm como bytes ou str
+# dependendo da lib/servidor — normalizamos tudo pra string antes de
+# comparar. \spam/\allmail/\inbox são do XLIST (RFC 6154 usaria \junk/
+# \all, não existem no SPECIAL-USE do Gmail de verdade); as outras
+# (\trash/\sent/\drafts) já são as mesmas nos dois.
 _SPECIAL_USE_ROLE = {
     r'\trash':   'trash',
     r'\sent':    'sent',
     r'\junk':    'junk',
     r'\drafts':  'drafts',
     r'\archive': 'archive',
+    r'\all':     'archive',    # SPECIAL-USE \All (RFC 6154) — Gmail "All Mail"
+    r'\allmail': 'archive',    # XLIST do Gmail
+    r'\spam':    'junk',       # XLIST do Gmail
+    r'\inbox':   'inbox',      # XLIST do Gmail
 }
 
 # Fallback por nome quando o servidor não anuncia SPECIAL-USE (Dovecot sem

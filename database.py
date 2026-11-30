@@ -232,12 +232,45 @@ class FolderState(db.Model):
     # terminado).
     server_total  = db.Column(db.Integer, nullable=True)
     server_unread = db.Column(db.Integer, nullable=True)
+    # Marcação manual do usuário (igual ao Thunderbird: "Usar esta pasta
+    # para..." nas propriedades da pasta) — sempre tem prioridade sobre
+    # `role` (o detectado automaticamente via SPECIAL-USE/XLIST/nome).
+    # Existe porque nem SPECIAL-USE nem XLIST nem nome resolvem toda conta
+    # (ex.: uma pasta com nome fora do padrão, ou um provedor que não
+    # anuncia nada disso) — em vez de tentar adivinhar cada vez mais casos
+    # por regex (o que já causou um bug real: um label comum do Gmail foi
+    # tratado como lixeira de verdade só por ter "trash" no nome), o
+    # usuário resolve a ambiguidade uma vez, manualmente, e pronto.
+    # None = sem override (usa `role`, o detectado). 'none' (literal, não
+    # None) = override explícito pra "nenhuma role", mesmo que a detecção
+    # automática ache algo — útil pra desfazer uma detecção errada sem
+    # precisar marcar a pasta como outra coisa. Qualquer outro valor é um
+    # dos roles válidos (inbox/sent/trash/junk/drafts/archive).
+    role_override = db.Column(db.String(20), nullable=True)
     __table_args__ = (
         db.UniqueConstraint('account_id', 'folder', name='uq_folder_state_account_folder'),
     )
 
+    @property
+    def effective_role(self):
+        """Role que de fato vale pras ações/visões: override manual (se
+        existir) sobre o detectado — 'none' força "nenhuma role"."""
+        if self.role_override is not None:
+            return None if self.role_override == 'none' else self.role_override
+        return self.role
+
+    @staticmethod
+    def effective_role_is(role: str):
+        """Expressão SQL equivalente a `effective_role == role`, pra usar em
+        query.filter(...) — a property acima só funciona em Python, não em
+        SQL. override manual vence; sem override, cai pro role detectado."""
+        return db.or_(
+            FolderState.role_override == role,
+            db.and_(FolderState.role_override.is_(None), FolderState.role == role),
+        )
+
     def to_dict(self):
-        return {'folder': self.folder, 'role': self.role}
+        return {'folder': self.folder, 'role': self.effective_role}
 
 
 class AppSettings(db.Model):
@@ -355,11 +388,26 @@ def _migration_004_folder_server_counts(conn) -> None:
 # a versão aplicada fica registrada em schema_version. Para adicionar uma
 # migração nova, só acrescentar uma tupla (N, fn) no fim, nunca remover ou
 # reordenar as existentes.
+def _migration_005_folder_role_override(conn) -> None:
+    """Marcação manual de role por pasta (igual ao "Usar esta pasta para..."
+    do Thunderbird) — tem prioridade sobre a detecção automática. Ver
+    FolderState.role_override/effective_role."""
+    statements = [
+        "ALTER TABLE folder_state ADD COLUMN role_override VARCHAR(20)",
+    ]
+    for sql in statements:
+        try:
+            conn.execute(db.text(sql)); conn.commit()
+        except Exception:
+            pass
+
+
 MIGRATIONS = [
     (1, _migration_001_legacy),
     (2, _migration_002_folder_state),
     (3, _migration_003_account_prefs),
     (4, _migration_004_folder_server_counts),
+    (5, _migration_005_folder_role_override),
 ]
 
 
