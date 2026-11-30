@@ -400,6 +400,18 @@ async function bulkAction(action) {
       });
       if (!res.ok) { toast('Erro ao executar ação', 'error'); return; }
       const result = await res.json();
+      // Bug real: aqui a lista era limpa na UI mesmo quando o servidor
+      // reportava erro (ex.: UID continuou lá depois do move/expunge) —
+      // parecia excluído até o próximo reload trazer tudo de volta. Com
+      // erro, não confia no que a UI tinha antes: recarrega a lista real
+      // em vez de remover otimisticamente.
+      if ((result.errors || []).length) {
+        await loadEmails();
+        refreshFolderCounts();
+        toast(`${L[action]} com erro: ${result.count} processado(s), ${result.errors.length} erro(s)`, 'error');
+        state.selectedIds.clear();
+        return;
+      }
       state.emails = state.emails.filter(e => !idSet.has(e.id));
       if (idSet.has(state.selectedEmailId)) { hideEmail(); state.selectedEmailId = null; }
       state.selectedIds.clear();
@@ -502,6 +514,13 @@ async function bulkActionAll(action) {
     state.selectedIds.clear();
     _updateEmailCountBar();
     toast(`Processando ${count} e-mail(s) em segundo plano...`, 'info');
+    // Mostra feedback visível já no clique — sem isso, o toast acima some em
+    // poucos segundos e, numa pasta grande, o primeiro sinal do servidor
+    // (bulk_progress) só chega depois do 1º lote de 200 UIDs, dando a
+    // impressão de que nada está acontecendo.
+    if (typeof _showBulkProgress === 'function') {
+      _showBulkProgress(`⟳ ${L[action]}: ${folderLabel} — iniciando...`, 'running');
+    }
 
     // "Pasta inteira" roda em background no servidor (pode ser milhares de
     // mensagens — não pode travar a requisição HTTP, senão o navegador vê
@@ -511,13 +530,22 @@ async function bulkActionAll(action) {
     // que volte rápido demais.
     const pending = new Set(folders);
     let totalDone = 0, hasError = false;
+    // Cada pasta real (ex.: as duas pastas de lixeira mescladas na mesma
+    // "Lixeira" da UI) dispara seu próprio bulk_done — guarda por pasta
+    // pra não perder de vista qual delas falhou quando tem mais de uma
+    // (a barrinha de progresso embaixo só mostra a última mensagem que
+    // chegou, e sobrescreve as anteriores).
+    const folderErrors = [];
 
     const waitForCompletion = new Promise(resolve => {
       const handler = d => {
         if (d.account_id !== accountId || d.action !== action || !pending.has(d.folder)) return;
         pending.delete(d.folder);
         totalDone += d.count || 0;
-        if (!d.ok || (d.errors || []).length) hasError = true;
+        if (!d.ok || (d.errors || []).length) {
+          hasError = true;
+          folderErrors.push(`"${d.folder}": ${(d.errors || [])[0] || 'erro desconhecido'}`);
+        }
         if (pending.size === 0) { socket.off('bulk_done', handler); resolve(); }
       };
       socket.on('bulk_done', handler);
@@ -537,8 +565,15 @@ async function bulkActionAll(action) {
             confirm_dangerous: isDangerousDelete,
           }),
         });
-        if (!res.ok) { pending.delete(folder); hasError = true; }
-      } catch(e) { pending.delete(folder); hasError = true; }
+        if (!res.ok) {
+          pending.delete(folder); hasError = true;
+          const body = await res.json().catch(() => ({}));
+          folderErrors.push(`"${folder}": ${body.error || 'requisição rejeitada'}`);
+        }
+      } catch(e) {
+        pending.delete(folder); hasError = true;
+        folderErrors.push(`"${folder}": erro de rede`);
+      }
     }
 
     if (pending.size > 0) await waitForCompletion;
@@ -548,7 +583,11 @@ async function bulkActionAll(action) {
     refreshFolderCounts();
 
     toast(hasError
-      ? `Concluído com erros — ${totalDone} e-mail(s) processado(s)`
+      // Nomeia a pasta que falhou — com duas pastas de lixeira mescladas
+      // na mesma tela, "concluído com erros" sozinho não dizia qual delas
+      // (dava pra pensar que funcionou e só demorou, quando na verdade uma
+      // das pastas nunca apagou nada de verdade).
+      ? `${L[action]} com erro — ${totalDone} processado(s). ${folderErrors.join(' | ')}`
       : `✓ ${L[action]}: ${totalDone} e-mail(s)`,
       hasError ? 'error' : 'success');
   } finally {

@@ -4,14 +4,34 @@ let folderCountsData = {};
 
 // ── Folder defs ───────────────────────────────────────────────────────────────
 
+// `role` é o role que o SERVIDOR (services/special_folders.detect_role,
+// via FolderState.role em folderCountsData) atribuiu a cada pasta real —
+// NUNCA mais um regex próprio do frontend (ver ROLE_FOR_DEF abaixo). Bug
+// real: antes disso, o agrupamento visual usava um regex solto (`match`,
+// que considerava qualquer pasta com "trash" no nome) enquanto o backend
+// decidia "já é lixeira, pode apagar de vez" com uma regra mais estrita.
+// Contas Gmail que acabam com duas pastas de lixeira (ex.: a usada pela
+// interface web e uma "IMAP/Trash" separada que o Gmail cria pra clientes
+// IMAP) caíam nessa fresta: a UI juntava as duas numa única "Lixeira",
+// mas o backend só reconhecia uma delas como trash — "apagar todos" na
+// outra não apagava de vez, só MOVIA pra pasta que o backend reconhecia,
+// e como as duas aparecem juntas na mesma lista mesclada, as mensagens
+// pareciam "não ter sumido" (continuavam ali, só que na outra pasta).
+// Agrupar pelo role que o backend realmente usa garante que o que a UI
+// mostra junto é exatamente o que o backend trata como "já descartável".
 const FOLDER_DEFS = [
-  { key: 'inbox',   label: 'Entrada',   icon: '📥', match: f => /^inbox$/i.test(f) },
-  { key: 'drafts',  label: 'Rascunhos', icon: '📝', match: f => /draft/i.test(f) || /^\[gmail\]\/draft/i.test(f) },
-  { key: 'sent',    label: 'Enviados',  icon: '📤', match: f => /^sent$|sent (mail|items|messages)|\.(sent)$/i.test(f) || /^\[gmail\]\/sent/i.test(f) },
-  { key: 'spam',    label: 'Spam',      icon: '🔥', match: f => /spam|junk/i.test(f) || /^\[gmail\]\/spam/i.test(f) },
-  { key: 'trash',   label: 'Lixeira',   icon: '🗑',  match: f => /trash|deleted|lixeira/i.test(f) || /^\[gmail\]\/trash/i.test(f) },
-  { key: 'archive', label: 'Arquivo',   icon: '📦', match: f => /archive|all mail/i.test(f) || /^\[gmail\]\/all/i.test(f) },
+  { key: 'inbox',   label: 'Entrada',   icon: '📥' },
+  { key: 'drafts',  label: 'Rascunhos', icon: '📝' },
+  { key: 'sent',    label: 'Enviados',  icon: '📤' },
+  { key: 'spam',    label: 'Spam',      icon: '🔥' },
+  { key: 'trash',   label: 'Lixeira',   icon: '🗑'  },
+  { key: 'archive', label: 'Arquivo',   icon: '📦' },
 ];
+
+// key de FOLDER_DEFS -> role que o backend grava em FolderState.role
+// (services/special_folders.py) — só 'spam' difere ('junk' no backend).
+const ROLE_FOR_DEF = { inbox: 'inbox', drafts: 'drafts', sent: 'sent',
+                        spam: 'junk', trash: 'trash', archive: 'archive' };
 
 // ── Presets de provedor ───────────────────────────────────────────────────────
 
@@ -51,9 +71,6 @@ function applyProviderPreset(key) {
   document.getElementById('af-username').focus();
 }
 
-function matchFolderDef(folderName) {
-  return FOLDER_DEFS.find(d => d.match(folderName)) || null;
-}
 
 // Badge de cada pasta mostra o total de mensagens sempre (cinza) e, quando
 // tem não lida, um segundo badge destacado com esse número ao lado — exceto
@@ -219,7 +236,7 @@ function renderAccountTree() {
     const realFolderKeys = Object.keys(counts);
 
     for (const def of FOLDER_DEFS) {
-      const matching = realFolderKeys.filter(f => matchFolderDef(f)?.key === def.key);
+      const matching = realFolderKeys.filter(f => counts[f]?.role === ROLE_FOR_DEF[def.key]);
       matching.forEach(f => seen.add(f));
       const totalC  = matching.reduce((s, f) => s + (counts[f]?.total  || 0), 0);
       const unreadC = matching.reduce((s, f) => s + (counts[f]?.unread || 0), 0);

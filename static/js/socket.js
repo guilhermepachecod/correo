@@ -140,14 +140,24 @@ socket.on('idle_status', () => {});
 // no início e outro no fim, nada visível entre eles). Some sozinha 4s
 // depois do último evento, então cobre tanto progresso quanto conclusão
 // sem precisar rastrear quantas pastas/ações estão em andamento.
+// Estado "running" fica visível até o bulk_done chegar (nunca some sozinho
+// enquanto a ação ainda está rodando — era isso que dava a falsa impressão
+// de "não aconteceu nada": o toast inicial some em poucos segundos e o
+// próximo sinal só vem no primeiro lote de 200 UIDs processado, que numa
+// pasta grande pode levar um tempo). "done"/"error" ficam mais tempo na
+// tela (10s) pra dar tempo de ler, em vez dos 4s de antes.
 let _bulkProgressHideTimer = null;
-function _showBulkProgress(text) {
+function _showBulkProgress(text, state) {
   const bar = document.getElementById('bulk-progress-bar');
   if (!bar) return;
   bar.textContent = text;
   bar.style.display = 'block';
+  bar.classList.remove('is-running', 'is-done', 'is-error');
+  bar.classList.add(state === 'error' ? 'is-error' : state === 'done' ? 'is-done' : 'is-running');
   clearTimeout(_bulkProgressHideTimer);
-  _bulkProgressHideTimer = setTimeout(() => { bar.style.display = 'none'; }, 4000);
+  if (state !== 'running') {
+    _bulkProgressHideTimer = setTimeout(() => { bar.style.display = 'none'; }, 10000);
+  }
 }
 
 const _BULK_ACTION_LABEL = {
@@ -157,12 +167,13 @@ const _BULK_ACTION_LABEL = {
 
 socket.on('bulk_progress', d => {
   const pct = d.total ? Math.round((d.done / d.total) * 100) : 0;
-  _showBulkProgress(`${_BULK_ACTION_LABEL[d.action] || d.action}: ${d.folder} — ${d.done}/${d.total} (${pct}%)`);
+  _showBulkProgress(`⟳ ${_BULK_ACTION_LABEL[d.action] || d.action}: ${d.folder} — ${d.done}/${d.total} (${pct}%)`, 'running');
 });
 
 socket.on('bulk_done', d => {
   const label = _BULK_ACTION_LABEL[d.action] || d.action;
   _showBulkProgress(d.ok
-    ? `${label} concluído: ${d.folder} — ${d.count} processado(s)`
-    : `${label} com erro: ${d.folder} — ${d.count} processado(s), ${(d.errors || []).length} erro(s)`);
+    ? `✓ ${label} concluído: ${d.folder} — ${d.count} processado(s)`
+    : `✗ ${label} com erro: ${d.folder} — ${d.count} processado(s), ${(d.errors || []).length} erro(s): ${(d.errors || [])[0] || ''}`,
+    d.ok ? 'done' : 'error');
 });

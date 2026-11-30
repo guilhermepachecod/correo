@@ -35,6 +35,14 @@ class RecordingClient:
     def uid_expunge(self, uids):
         self.calls.append(('uid_expunge', tuple(uids)))
 
+    def search(self, criteria):
+        # Usado pela verificação pós-delete (MailService.verify_removed) —
+        # simula o caso feliz: a UID já não está mais na pasta depois do
+        # move/expunge. Testes que precisam simular o servidor "aceitando"
+        # o comando sem remover de verdade sobrescrevem isso explicitamente.
+        self.calls.append(('search', criteria))
+        return []
+
     def capabilities(self):
         # Só é chamado se _capabilities() decidir rebuscar ao vivo (cache
         # vazio) — devolve vazio pra manter os testes de 'sem UIDPLUS'
@@ -118,6 +126,29 @@ def test_delete_in_trash_purges_even_when_another_folder_also_has_trash_role(mon
         assert ('add_flags', (42,), ('\\Deleted',)) in client.calls
         assert ('uid_expunge', (42,)) in client.calls
         assert Email.query.get(email.id) is None
+
+
+def test_delete_reports_error_when_server_silently_keeps_the_message(monkeypatch):
+    """Bug real reportado pelo usuário: apagar um rascunho do Gmail dava
+    'sucesso' no Correo (move/expunge sem lançar erro, banco local
+    atualizado), mas a mensagem continuava lá no Gmail. Se o SEARCH pós-
+    operação ainda acha a UID na pasta de origem, tem que devolver erro —
+    nunca {'ok': True} — e o banco local não pode ser tocado."""
+    with app.app_context():
+        ms, acc, email, client = _setup(monkeypatch)
+        db.session.add(FolderState(account_id=acc.id, folder='INBOX.Trash', role='trash'))
+        db.session.commit()
+
+        # 'move' é registrado mas o fake servidor continua reportando a UID
+        # na pasta de origem — simula um MOVE que o Gmail "aceita" sem
+        # efeito nenhum (ex.: mensagem com algum estado especial).
+        client.search = lambda criteria: [42]
+
+        result = ms.delete_email(email, acc)
+
+        assert result['ok'] is False
+        assert 'continuam em' in result['error']
+        assert Email.query.get(email.id).folder == 'INBOX'  # não tocou no banco
 
 
 def test_delete_without_uidplus_only_flags_and_keeps_local_row(monkeypatch):

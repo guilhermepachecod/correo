@@ -299,6 +299,12 @@ def _chunks(seq, size):
         yield seq[i:i + size]
 
 
+def _verify_removed(ms, acc, fldr: str, uids: list) -> None:
+    """Confere no servidor que `uids` de fato saíram de `fldr` — ver
+    MailService.verify_removed (compartilhado com o delete de um e-mail só)."""
+    ms.verify_removed(acc, fldr, uids)
+
+
 def _process_bulk_groups(ms, groups: dict, action: str, log) -> tuple[int, list]:
     """Roda a ação em cada grupo (account_id, folder) → {uid: Email|None},
     em lotes de BULK_IMAP_BATCH UIDs. Compartilhado pelo caminho síncrono
@@ -375,6 +381,7 @@ def _process_bulk_groups(ms, groups: dict, action: str, log) -> tuple[int, list]
                                 if has_uidplus:
                                     c.uid_expunge(_u)
                         ms._safe_exec(acc, _op)
+                        _verify_removed(ms, acc, fldr, batch_uids)
                         if batch_ids:
                             Email.query.filter(Email.id.in_(batch_ids)).update({'folder': trash}, synchronize_session=False)
                             db.session.commit()
@@ -387,6 +394,7 @@ def _process_bulk_groups(ms, groups: dict, action: str, log) -> tuple[int, list]
                                 c.uid_expunge(_u)
                         ms._safe_exec(acc, _op)
                         if has_uidplus:
+                            _verify_removed(ms, acc, fldr, batch_uids)
                             for e in batch_emails:
                                 for att in e.attachments:
                                     att.delete_from_disk()

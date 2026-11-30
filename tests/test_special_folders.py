@@ -29,6 +29,19 @@ def test_fallback_by_name_gmail_style():
     assert detect_role('[Gmail]/All Mail') == 'archive'
 
 
+def test_second_trash_folder_outside_the_known_exact_names_still_gets_trash_role():
+    """Bug real: algumas contas Gmail têm DUAS pastas de lixeira — a usada
+    pela interface web (ex. '[Gmail]/Lixeira') e uma separada que o Gmail
+    cria pra clientes IMAP (algo como 'IMAP/Trash'). Essa segunda não batia
+    com nenhum padrão exato (teria que ser 'trash' sozinho ou com prefixo
+    'inbox.'/'inbox/'), ficava sem role, e 'excluir todos' nela só MOVIA as
+    mensagens pra outra pasta com role=trash em vez de apagar de vez —
+    como as duas aparecem juntas na UI (agrupadas pelo role), parecia que
+    não tinha apagado nada."""
+    assert detect_role('IMAP/Trash') == 'trash'
+    assert detect_role('Mail/Trash Can') == 'trash'
+
+
 def test_unknown_folder_returns_none():
     assert detect_role('Projetos') is None
     assert detect_role('Clientes.2024') is None

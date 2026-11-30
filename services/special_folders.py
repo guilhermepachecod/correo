@@ -33,6 +33,17 @@ _NAME_ROLE_PATTERNS = [
     (re.compile(r'^(inbox[./])?(spam|junk)$', re.I), 'junk'),
     (re.compile(r'^(inbox[./])?(drafts|rascunhos)$', re.I), 'drafts'),
     (re.compile(r'^(inbox[./])?(archive|arquivo)$', re.I), 'archive'),
+    # Catch-all de última instância: "trash"/"lixeira" em qualquer parte do
+    # nome, não só a pasta exata acima. Bug real: algumas contas Gmail têm
+    # DUAS pastas de lixeira — a usada pela interface web e uma separada
+    # (ex. "IMAP/Trash") que o Gmail cria especificamente pra clientes
+    # IMAP — e essa segunda não batia com nenhum padrão acima, ficando
+    # sem role nenhum. Sem role=trash, "excluir todos" nela não apagava
+    # de vez: só MOVIA as mensagens pra outra pasta que tinha role=trash,
+    # e como a UI já mostrava as duas juntas numa única "Lixeira", parecia
+    # que não tinha apagado nada (as mensagens só reapareciam vindas da
+    # outra pasta).
+    (re.compile(r'trash|lixeira|deleted items', re.I), 'trash'),
     (re.compile(r'^inbox$', re.I), 'inbox'),
 ]
 
@@ -55,7 +66,7 @@ def detect_role(name: str, flags=()) -> str | None:
 
     if name:
         for pattern, role in _NAME_ROLE_PATTERNS:
-            if pattern.match(name.strip()):
+            if pattern.search(name.strip()):
                 return role
 
     return None

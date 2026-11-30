@@ -330,6 +330,52 @@ def test_delete_all_uses_live_server_uids_not_just_synced_ones(monkeypatch):
         assert Email.query.filter_by(account_id=account_id).count() == 0
 
 
+def test_silent_expunge_noop_is_reported_as_error_not_success(monkeypatch):
+    """Bug real reportado pelo usuário: 'apagar todos' na Lixeira parecia
+    funcionar (sem erro, toast de sucesso) mas as mensagens continuavam no
+    Gmail e voltavam a aparecer na lista depois. Reproduz um servidor que
+    aceita UID EXPUNGE sem lançar erro mas não remove nada de verdade (ex.:
+    capability UIDPLUS anunciada mas não implementada direito, ou um proxy
+    IMAP no meio engolindo o comando) — bulk_action tem que perceber que o
+    UID ainda está lá e reportar erro, nunca sucesso."""
+    import extensions
+
+    class NoopExpungeClient(BatchRecordingClient):
+        def uid_expunge(self, uids):
+            self.calls.append(('uid_expunge', tuple(uids)))
+            # não remove nada de all_uids — simula o servidor "aceitando"
+            # o comando sem efeito nenhum
+
+    with app.app_context():
+        acc = _seed_many(10)
+        account_id = acc.id
+
+        fake_client = NoopExpungeClient(all_uids=list(range(1, 11)))
+        monkeypatch.setattr(extensions.mail_service, '_safe_exec', lambda account, fn: fn(fake_client))
+        monkeypatch.setattr(extensions.mail_service, 'role_folder', lambda account, role: None)
+        events = []
+        monkeypatch.setattr(extensions.mail_service, '_emit', lambda ev, data: events.append((ev, data)))
+
+    client = app.test_client()
+    _login(client)
+
+    r = client.post('/api/emails/bulk', json={'action': 'delete', 'ids': [], 'folder': 'INBOX.Trash',
+                                               'account_id': account_id},
+                    headers={'X-Correo-CSRF': 'tok'})
+    assert r.status_code == 200
+
+    result = _wait_for_bulk_done(events)
+    assert result['ok'] is False
+    assert result['count'] == 0
+    assert len(result['errors']) == 1
+    assert 'continuam em' in result['errors'][0]
+
+    with app.app_context():
+        # Nada apagado localmente — o servidor não confirmou a remoção,
+        # então o banco local não pode fingir que apagou.
+        assert Email.query.filter_by(account_id=account_id).count() == 10
+
+
 def test_explicit_selection_still_runs_synchronously(monkeypatch):
     """Seleção explícita (ids=[...], o que o usuário marcou na tela) não
     precisa virar background — é sempre pequena e o resultado já vem

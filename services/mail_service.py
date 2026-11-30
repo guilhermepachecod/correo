@@ -205,6 +205,27 @@ class MailService:
         self._safe_exec(account, lambda c: c.select_folder(folder, readonly=True))
         return sorted(self._safe_exec(account, lambda c: c.search('ALL')))
 
+    def verify_removed(self, account: Account, folder: str, uids: list) -> None:
+        """Confere no servidor que `uids` de fato saíram de `folder` depois
+        de um MOVE/COPY+EXPUNGE ou de um EXPUNGE direto. Bug real em
+        produção: 'excluir' (um e-mail só, ou 'apagar todos') reportava
+        sucesso — nenhuma excecao, banco local atualizado — mas a mensagem
+        continuava no Gmail e reaparecia depois do próximo sync. A conta
+        tinha UIDPLUS/MOVE anunciada, mas o comando não tinha efeito nenhum
+        (ex.: Gmail recusando mover um rascunho com \\Draft, ou um proxy
+        IMAP no meio engolindo o UID EXPUNGE sem erro). Levanta se alguma
+        das UIDs ainda está lá — intersecta com `uids` explicitamente em
+        vez de confiar cegamente no filtro UID do SEARCH do servidor."""
+        reported = self._safe_exec(account, lambda c: (
+            c.select_folder(folder, readonly=True),
+            set(c.search(['UID', ','.join(str(u) for u in uids)])),
+        ))[1]
+        still_there = set(uids) & reported
+        if still_there:
+            raise RuntimeError(
+                f'{len(still_there)} de {len(uids)} mensagem(ns) continuam em "{folder}" '
+                f'depois da operação (servidor não confirmou a remoção)')
+
     def role_folder(self, account: Account, role: str) -> str | None:
         """Pasta com o role dado (ex. 'trash', 'sent', 'junk'). Fallback por
         palavra-chave no nome se refresh_folder_roles ainda não rodou pra
@@ -653,6 +674,7 @@ class MailService:
         try:
             if trash and folder != trash:
                 self._move_or_copy_delete(lambda fn: self._safe_exec(acc, fn), uid, folder, trash, caps)
+                self.verify_removed(acc, folder, [uid])
                 email_obj.folder = trash
                 db.session.commit()
                 return {'ok': True, 'permanent': False}
@@ -669,6 +691,8 @@ class MailService:
                 return {'ok': True, 'permanent': False,
                         'warning': 'Servidor sem UIDPLUS: mensagem marcada para exclusão, '
                                    'mas não removida definitivamente ainda.'}
+
+            self.verify_removed(acc, folder, [uid])
 
             for att in email_obj.attachments:
                 att.delete_from_disk()
