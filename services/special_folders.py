@@ -33,19 +33,20 @@ _NAME_ROLE_PATTERNS = [
     (re.compile(r'^(inbox[./])?(spam|junk)$', re.I), 'junk'),
     (re.compile(r'^(inbox[./])?(drafts|rascunhos)$', re.I), 'drafts'),
     (re.compile(r'^(inbox[./])?(archive|arquivo)$', re.I), 'archive'),
-    # Catch-all de última instância: "trash"/"lixeira" em qualquer parte do
-    # nome, não só a pasta exata acima. Bug real: algumas contas Gmail têm
-    # DUAS pastas de lixeira — a usada pela interface web e uma separada
-    # (ex. "IMAP/Trash") que o Gmail cria especificamente pra clientes
-    # IMAP — e essa segunda não batia com nenhum padrão acima, ficando
-    # sem role nenhum. Sem role=trash, "excluir todos" nela não apagava
-    # de vez: só MOVIA as mensagens pra outra pasta que tinha role=trash,
-    # e como a UI já mostrava as duas juntas numa única "Lixeira", parecia
-    # que não tinha apagado nada (as mensagens só reapareciam vindas da
-    # outra pasta).
-    (re.compile(r'trash|lixeira|deleted items', re.I), 'trash'),
     (re.compile(r'^inbox$', re.I), 'inbox'),
 ]
+# Reverti o catch-all de substring "trash em qualquer lugar do nome" que
+# tinha aqui — foi tentativa de corrigir uma pasta "IMAP/Trash" que
+# parecia ser uma segunda lixeira legítima do Gmail. Era um label comum
+# (confirmado pelo usuário, que apagou o label no Gmail e viu que não
+# tinha nada de especial nele) — tratar "qualquer pasta com trash no
+# nome" como já-descartável foi bem mais perigoso que o problema original:
+# fez o Correo tratar um label genérico como lixeira de verdade (juntando
+# na visão "Lixeira" e indo direto pro ramo de exclusão definitiva), e
+# como o label cobria boa parte da Entrada, a Lixeira passou a mostrar
+# as mesmas mensagens da Entrada. Nome de pasta sozinho nunca é prova
+# suficiente de que expurgar lá é seguro — só SPECIAL-USE (\\Trash) ou um
+# nome exato e bem conhecido.
 
 
 def _normalize_flag(flag) -> str:

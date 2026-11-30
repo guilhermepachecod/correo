@@ -4,7 +4,7 @@ _safe_exec é substituído por um fake que devolve o formato de
 imapclient.list_folders(): lista de (flags, delimiter, name).
 """
 from app import app
-from database import db, Account, FolderState
+from database import db, Account, Email, FolderState
 from services.mail_service import MailService
 
 
@@ -49,6 +49,35 @@ def test_refresh_folder_roles_writes_folder_state(monkeypatch):
         result2 = ms.refresh_folder_roles(acc)
         assert result2 == result
         assert FolderState.query.filter_by(account_id=acc.id).count() == 4
+
+
+def test_refresh_folder_roles_cleans_up_folder_removed_on_server(monkeypatch):
+    """Bug real reportado: um label do Gmail foi apagado do lado do
+    servidor, mas o FolderState/Email locais daquela pasta nunca eram
+    limpos — o poll periódico ficava tentando sincronizar uma pasta que
+    não existe mais pra sempre (erro de sincronização constante), e os
+    e-mails cacheados daquela pasta continuavam aparecendo na UI (numa
+    visão mesclada por role, inclusive) com dados cada vez mais velhos."""
+    with app.app_context():
+        db.session.query(Email).delete()
+        db.session.query(FolderState).delete()
+        db.session.query(Account).delete()
+        db.session.commit()
+        acc = _make_account('stale-folder@example.com')
+        db.session.add(FolderState(account_id=acc.id, folder='INBOX.Removida', role='trash'))
+        db.session.add(Email(account_id=acc.id, folder='INBOX.Removida', uid=1,
+                             subject='x', from_addr='a@b.com'))
+        db.session.commit()
+
+        raw_list = [((b'\\HasNoChildren',), '.', 'INBOX')]  # 'INBOX.Removida' não vem mais
+        ms = MailService(socketio=None)
+        monkeypatch.setattr(ms, '_safe_exec', lambda account, fn: raw_list)
+
+        result = ms.refresh_folder_roles(acc)
+
+        assert result == {'INBOX': 'inbox'}
+        assert FolderState.query.filter_by(account_id=acc.id, folder='INBOX.Removida').first() is None
+        assert Email.query.filter_by(account_id=acc.id, folder='INBOX.Removida').first() is None
 
 
 def test_refresh_folder_roles_returns_empty_on_imap_error(monkeypatch):

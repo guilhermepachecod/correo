@@ -182,7 +182,9 @@ class MailService:
 
         existing = {fs.folder: fs for fs in
                     FolderState.query.filter_by(account_id=account.id).all()}
+        live_names = set()
         for flags, _delim, name in raw:
+            live_names.add(name)
             role = detect_role(name, flags)
             result[name] = role
             fs = existing.get(name)
@@ -192,6 +194,29 @@ class MailService:
                 fs = FolderState(account_id=account.id, folder=name, role=role)
                 db.session.add(fs)
                 existing[name] = fs
+
+        # Pasta que saiu da listagem do servidor (apagada, renomeada, label
+        # removido no Gmail etc.) mas cujo FolderState local sobrevivia pra
+        # sempre: nada nunca limpava essa linha. Bug real: isso deixava o
+        # poll periódico tentando sync_folder_incremental numa pasta que não
+        # existe mais pra sempre (erro de sincronização constante, nunca se
+        # resolvendo sozinho) e, se o role antigo fosse algo como 'trash',
+        # a pasta continuava "existindo" nas visões unificadas/mescladas com
+        # os e-mails que tinham sido cacheados localmente antes da remoção —
+        # dados cada vez mais desatualizados que nunca desapareciam da UI.
+        stale_folders = set(existing) - live_names
+        if stale_folders:
+            log.info(f'refresh_folder_roles {account.email}: pasta(s) removida(s) do '
+                     f'servidor, limpando estado local: {sorted(stale_folders)}')
+            for folder in stale_folders:
+                removed = Email.query.filter_by(account_id=account.id, folder=folder).all()
+                for e in removed:
+                    for att in e.attachments:
+                        att.delete_from_disk()
+                Email.query.filter_by(account_id=account.id, folder=folder).delete(synchronize_session=False)
+                FolderState.query.filter_by(account_id=account.id, folder=folder).delete()
+                result.pop(folder, None)
+
         db.session.commit()
         return result
 
